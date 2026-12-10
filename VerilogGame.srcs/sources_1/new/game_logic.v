@@ -26,6 +26,17 @@ module game_logic(
     assign match_over = (match_timer == 12'd0);
     wire [5:0] remaining_seconds;
     assign remaining_seconds = match_timer / 12'd60;
+    wire[1:0] winner;
+    
+    assign winner = !match_over ? 2'd0 :
+        (player_kills[0] > player_kills[1]) ? 2'd1 :
+        (player_kills[1] > player_kills[0]) ? 2'd2 :
+        2'd3; 
+        
+    
+    
+    
+        
 
     // Set up bullet parameters
     localparam bullets_per_player = 5;
