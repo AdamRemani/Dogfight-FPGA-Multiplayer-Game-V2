@@ -7,6 +7,11 @@ module game_logic(
     input frame_tick,
     input [4:0] player_1_keys,
     input [4:0] player_2_keys,
+    
+    output [7:0] player_1_score,
+    output [7:0] player_2_score,
+    output [5:0] remaining_seconds,
+    output [1:0] winner,
     output reg [`BLOCK_NUM*`OBJECT_WIDTH-1:0] objects_bus
 );
 
@@ -19,24 +24,20 @@ module game_logic(
     localparam screen_height = 11'd900;
     localparam player_width = 11'd100;
     localparam player_height = 11'd100;
+    localparam hud_height = 11'd100;
     
     localparam match_duration = 12'd3600;
     reg [11:0] match_timer;
     wire match_over;
+
     assign match_over = (match_timer == 12'd0);
-    wire [5:0] remaining_seconds;
     assign remaining_seconds = match_timer / 12'd60;
-    wire[1:0] winner;
     
     assign winner = !match_over ? 2'd0 :
         (player_kills[0] > player_kills[1]) ? 2'd1 :
         (player_kills[1] > player_kills[0]) ? 2'd2 :
         2'd3; 
-        
-    
-    
-    
-        
+
 
     // Set up bullet parameters
     localparam bullets_per_player = 5;
@@ -71,7 +72,8 @@ module game_logic(
     assign player_btn[1] = player_2_keys;
 
     reg [7:0] player_kills [0:player_num-1];
-
+    assign player_1_score = player_kills[0];
+    assign player_2_score = player_kills[1];
 
     // Loop variables
     integer i, j, g, k, p, slot;
@@ -311,7 +313,7 @@ module game_logic(
 
                             // Up
                             2'd3: begin
-                                if (bullet_y[k] >= bullet_speed) begin
+                                if (bullet_y[k] >= bullet_speed + hud_height) begin
                                     bullet_y[k] <= bullet_y[k] - bullet_speed;
                                 end
                                 else begin
@@ -385,7 +387,7 @@ module game_logic(
 
                     player_y[p] <= player_y[p] + speed;
                 end
-                else if (player_btn[p][4] && player_y[p] >= speed) begin
+                else if (player_btn[p][4] && player_y[p] >= speed + hud_height) begin
 
                     player_y[p] <= player_y[p] - speed;
                 end
@@ -406,7 +408,7 @@ module game_logic(
 
             // Facing up (270 degrees)
             2'd3: begin
-                if (player_btn[p][1] && player_y[p] >= speed) begin
+                if (player_btn[p][1] && player_y[p] >= speed + hud_height) begin
 
                     player_y[p] <= player_y[p] - speed;
                 end

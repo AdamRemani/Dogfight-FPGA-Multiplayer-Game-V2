@@ -20,16 +20,15 @@ module vga(
     wire display_region;
     
     //setting hsync and vsync (Front and Back porch)
-    assign hsync = ((hcount >= 11'd0) && (hcount<= 11'd151));
-    assign vsync = ((vcount >= 10'd0) && (vcount<= 10'd2));
+    assign hsync = (hcount<= 11'd151);
+    assign vsync = (vcount<= 10'd2);
 
     //set display region - when pixels are being sent through
     assign display_region = ((hcount >= 11'd384) && (hcount<= 11'd1823) &&  (vcount >= 10'd31) && (vcount<= 10'd930));
     
     //assign pixel RGB
-    assign pix_r = display_region ? draw_r: 4'b0000;
-    assign pix_g = display_region ? draw_g : 4'b0000;
-    assign pix_b = display_region ? draw_b : 4'b0000;
+    assign {pix_r, pix_g, pix_b} =
+    display_region ? {draw_r, draw_g, draw_b} : 12'd0;
     
     //hcount synchronous
     //increment hcount until 1903 
@@ -44,9 +43,7 @@ module vga(
         else begin
             if (line_end) begin
                 hcount <= 11'd0;
-                vcount <= vcount +1;
-                if (frame_end) 
-                    vcount <= 10'd0;         
+                 vcount <= frame_end ? 10'd0 : vcount + 10'd1;     
             end
             else
                 hcount <= hcount + 11'd1; 
