@@ -19,13 +19,20 @@ module game_logic(
     localparam screen_height = 11'd900;
     localparam player_width = 11'd100;
     localparam player_height = 11'd100;
+    
+    localparam match_duration = 12'd3600;
+    reg [11:0] match_timer;
+    wire match_over;
+    assign match_over = (match_timer == 12'd0);
+    wire [5:0] remaining_seconds;
+    assign remaining_seconds = match_timer / 12'd60;
 
     // Set up bullet parameters
     localparam bullets_per_player = 5;
     localparam bullet_num = player_num * bullets_per_player;
     localparam bullet_width = 11'd57;
     localparam bullet_height = 11'd39;
-    localparam bullet_speed = 11'd20;
+    localparam bullet_speed = 11'd15;
 
     reg [10:0] bullet_x [0:bullet_num-1];
     reg [10:0] bullet_y [0:bullet_num-1];
@@ -52,6 +59,7 @@ module game_logic(
     assign player_btn[0] = player_1_keys;
     assign player_btn[1] = player_2_keys;
 
+    reg [7:0] player_kills [0:player_num-1];
 
 
     // Loop variables
@@ -124,6 +132,9 @@ module game_logic(
     // Update game state on frame_tick (60Hz)
     always @(posedge clk) begin
         if (!rst) begin
+        
+            match_timer <= match_duration;
+        
             // Player 1
             player_x[0] <= 11'd100;
             player_y[0] <= 11'd100;
@@ -144,6 +155,8 @@ module game_logic(
            for (p = 0; p < player_num; p = p+1) begin
                 rotation_cooldown[p] <= 4'd0;
                 bullet_cooldown[p] <= 3'd0;
+                player_kills[p] <= 8'd0;
+
             end
             
             // Reset bullets
@@ -154,9 +167,12 @@ module game_logic(
                 bullet_active[k] <= 1'b0;
                 bullet_angle[k] <= 2'd0;
             end
+             
         end
-        else if (frame_tick) begin
-
+        else if (frame_tick && !match_over ) begin
+            
+            match_timer <= match_timer - 1;
+            
             // Update cooldown every frame
             
             if (player_1_respawn_cooldown > 0) begin
@@ -168,14 +184,14 @@ module game_logic(
             end
 
             // Bullet shooting
-for (p = 0; p < player_num; p = p+1) begin
+            for (p = 0; p < player_num; p = p+1) begin
 
-    // Update individual bullet cooldown
-    if (bullet_cooldown[p] > 0) begin
-        bullet_cooldown[p] <= bullet_cooldown[p] - 3'd1;
-    end
-
-    fired = 1'b0;
+            // Update individual bullet cooldown
+            if (bullet_cooldown[p] > 0) begin
+                bullet_cooldown[p] <= bullet_cooldown[p] - 3'd1;
+            end
+        
+            fired = 1'b0;
 
     if (player_btn[p][0] && player_alive[p]) begin
 
@@ -235,6 +251,7 @@ for (p = 0; p < player_num; p = p+1) begin
                         player_alive[0] <= 1'b0;
                         bullet_active[k] <= 1'b0;
                         player_1_respawn_cooldown <= 8'd180;
+                        player_kills[1] <= player_kills[1] + 8'd1;
                     end
 
                     // Collision with Player 2
@@ -243,6 +260,8 @@ for (p = 0; p < player_num; p = p+1) begin
                         player_alive[1] <= 1'b0;
                         bullet_active[k] <= 1'b0;
                         player_2_respawn_cooldown <= 8'd180;
+                        player_kills[0] <= player_kills[0] + 8'd1;
+
                     end
                     else begin
                         case (bullet_angle[k])
