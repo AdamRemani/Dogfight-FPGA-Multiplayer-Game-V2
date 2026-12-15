@@ -3,136 +3,151 @@
 
 module game_logic(
     input clk,
-    input rst,
-    input frame_tick,
+    input rst,                  
+    input frame_tick,  // One pulse per VGA frame
+    
+    // Key bits: [0] shoot, [1] forward, [2] rotate left,
+    // [3] rotate right, [4] backward.
     input [4:0] player_1_keys,
     input [4:0] player_2_keys,
-    
+
     output [7:0] player_1_score,
     output [7:0] player_2_score,
     output [5:0] remaining_seconds,
-    output [1:0] winner,
+    output [1:0] winner,        // 0 = playing, 1 = P1, 2 = P2, 3 = draw
     output reg [`BLOCK_NUM*`OBJECT_WIDTH-1:0] objects_bus
 );
 
-    reg [`OBJECT_WIDTH-1:0] objects [0:`BLOCK_NUM-1];
-
     // Game parameters
     localparam player_num = 2;
-    localparam speed = 11'd4;
-    localparam screen_width = 11'd1440;
-    localparam screen_height = 11'd900;
-    localparam player_width = 11'd100;
-    localparam player_height = 11'd100;
-    localparam hud_height = 11'd100;
-    
-    localparam match_duration = 12'd3600;
-    reg [11:0] match_timer;
-    wire match_over;
-
-    assign match_over = (match_timer == 12'd0);
-    assign remaining_seconds = match_timer / 12'd60;
-    
-    assign winner = !match_over ? 2'd0 :
-        (player_kills[0] > player_kills[1]) ? 2'd1 :
-        (player_kills[1] > player_kills[0]) ? 2'd2 :
-        2'd3; 
-
-
-    // Set up bullet parameters
-    localparam bullets_per_player = 5;
-    localparam bullet_num = player_num * bullets_per_player;
-    localparam bullet_width = 11'd57;
-    localparam bullet_height = 11'd39;
-    localparam bullet_speed = 11'd15;
-
-    reg [10:0] bullet_x [0:bullet_num-1];
-    reg [10:0] bullet_y [0:bullet_num-1];
-    reg bullet_flipped [0:bullet_num-1];
-    reg bullet_active [0:bullet_num-1];
-
-    reg [2:0] bullet_cooldown [0:player_num-1];
-    reg [7:0] player_1_respawn_cooldown;
-    reg [7:0] player_2_respawn_cooldown;
-
-    reg fired;
+    localparam integer screen_width = 1440;
+    localparam integer screen_height = 900;
+    localparam integer hud_height = 100; // Top of screen reserved for HUD
+    localparam frame_rate = 12'd60;      // Nominal frames per second
+    localparam match_duration = 12'd3600; // 60 seconds at nominal frame rate
 
     // Player parameters
-    
+    localparam speed = 11'd4;            // Pixels per frame
+    localparam player_width = 11'd100;
+    localparam player_height = 11'd100;
+    localparam respawn_delay = 8'd180;   // Frames before a player can respawn
+    localparam rotation_delay = 4'd11;   // Frames between permitted rotations
+    localparam collision_padding = 40; // Inset aircraft hitbox on each side
+
+    // Bullet parameters
+    localparam bullets_per_player = 5;
+    localparam bullet_num = player_num * bullets_per_player; // Total bullet slots
+    localparam bullet_width = 11'd57;
+    localparam bullet_height = 11'd39;
+    localparam bullet_speed = 11'd15;    // Pixels per frame
+    localparam shoot_delay = 3'd5;       // Minimum frames between successful shots
+    localparam bullet_spawn_offset = 11'd30; // Offset along the side of the aircraft
+
+    // Player state: each array index identifies one player.
+    // Positions describe the top-left corner of the sprite.
+    // Angle encoding: 0 = right, 1 = down, 2 = left, 3 = up.
     reg [10:0] player_x [0:player_num-1];
     reg [10:0] player_y [0:player_num-1];
-    reg player_flipped [0:player_num-1];
-    reg [1:0] player_angle [0:player_num - 1];
-    reg [1:0] bullet_angle [0:bullet_num-1];
+    reg [1:0] player_angle [0:player_num-1];
     reg player_alive [0:player_num-1];
+    reg [7:0] player_kills [0:player_num-1];
+    reg [7:0] player_respawn_cooldown [0:player_num-1];
     reg [3:0] rotation_cooldown [0:player_num-1];
+    reg [2:0] bullet_cooldown [0:player_num-1];
 
+    // Bullet state: inactive slots are available for reuse.
+    // Each player has a dedicated range of bullets_per_player slots.
+    reg [10:0] bullet_x [0:bullet_num-1];
+    reg [10:0] bullet_y [0:bullet_num-1];
+    reg [1:0] bullet_angle [0:bullet_num-1];
+    reg bullet_active [0:bullet_num-1];
+
+    // Player inputs and spawn positions
+    // Use arrays so both players can be accessed by the same loop index.
+    // These fixed coordinates are used at reset and after a death.
     wire [4:0] player_btn [0:player_num-1];
+    wire [10:0] spawn_x [0:player_num-1];
+    wire [10:0] spawn_y [0:player_num-1];
+
     assign player_btn[0] = player_1_keys;
     assign player_btn[1] = player_2_keys;
+    assign spawn_x[0] = 11'd100;
+    assign spawn_y[0] = 11'd100;
+    assign spawn_x[1] = 11'd400;
+    assign spawn_y[1] = 11'd280;
 
-    reg [7:0] player_kills [0:player_num-1];
+    // Match timer and scores
+    reg [11:0] match_timer;
+    wire match_over;
+    assign match_over = (match_timer == 12'd0);
+    // Integer division discards partial seconds (rounds down).
+    assign remaining_seconds = match_timer / frame_rate;
     assign player_1_score = player_kills[0];
     assign player_2_score = player_kills[1];
+    // Only report a winner or draw once the match timer reaches zero.
+    assign winner = !match_over ? 2'd0 :
+        (player_kills[0] > player_kills[1]) ? 2'd1 :
+        (player_kills[1] > player_kills[0]) ? 2'd2 : 2'd3;
 
-    // Loop variables
+    // Game objects and temporary variables
+    reg [`OBJECT_WIDTH-1:0] objects [0:`BLOCK_NUM-1];
     integer i, j, g, k, p, slot;
+    // Blocking-assigned temporary values are consumed immediately in the
+    // clocked process, unlike the non-blocking updates to game state.
+    reg fired;                  // Prevent more than one shot per player per frame
+    reg movement_valid;         // Indicates that the proposed move fits on screen
+    reg [10:0] next_x, next_y;  // Unpacked coordinates returned by move_object
 
-    // Game objects
-    // Combine player and bullet attributes
+    // Signed temporary coordinates allow negative spawn positions to be
+    // detected before storing them in the unsigned bullet position registers.
+    reg signed [12:0] bullet_spawn_x, bullet_spawn_y;
+
+    // Pack player and bullet attributes into the shared object format.
+    // Field order must match the bit ranges defined in game_types.vh.
+    // The first player_num entries are aircraft; the remaining entries are bullets.
     always @* begin
-        // Player 1 + 2
-        for (j = 0; j < player_num; j = j + 1) begin
+        for (j = 0; j < player_num; j = j+1) begin
             objects[j] = {
-                player_angle[j],
-                player_x[j],
-                player_y[j],
-                player_width,
-                player_height,
-                12'b0100_0000_0000,
-                4'd1,
-                player_flipped[j],
-                player_alive[j]
+                player_angle[j], player_x[j], player_y[j],
+                player_width, player_height,
+                12'h400, 4'd1, player_alive[j]
             };
         end
 
-        // Bullets
-        for (i = 0; i < bullet_num; i = i + 1) begin
+        // At 90 or 270 degrees, angle bit 0 is set: swap the bullet
+        // width and height to match the rotated sprite bounding box.
+        for (i = 0; i < bullet_num; i = i+1) begin
             objects[i + player_num] = {
-                bullet_angle[i],
-                bullet_x[i],
-                bullet_y[i],
+                bullet_angle[i], bullet_x[i], bullet_y[i],
                 (bullet_angle[i][0] ? bullet_height : bullet_width),
                 (bullet_angle[i][0] ? bullet_width : bullet_height),
-                12'b0100_0000_0000,
-                4'd2,
-                bullet_flipped[i],
-                bullet_active[i]
+                12'h400, 4'd2, bullet_active[i]
             };
         end
     end
 
-    // Pack objects into output bus
+    // Pack objects into the output bus. Each object occupies OBJECT_WIDTH bits.
+    // The indexed part-select (+:) selects a fixed-width slice starting at
+    // g * OBJECT_WIDTH, which drawcon can unpack using the same format.
     always @* begin
-        for (g = 0; g < `BLOCK_NUM; g = g + 1) begin
-            objects_bus[g*`OBJECT_WIDTH +: `OBJECT_WIDTH]
-                = objects[g];
+        for (g = 0; g < `BLOCK_NUM; g = g+1) begin
+            objects_bus[g*`OBJECT_WIDTH +: `OBJECT_WIDTH] = objects[g];
         end
     end
 
-    // Detects collision between two objects using AABB
+    // Axis-aligned bounding box (AABB) collision detection.
+    // Returns 1 when the two hitboxes overlap on both axes.
+    // Touching edges alone do not count as a collision (strict comparisons).
     function collision;
-
-        input [`OBJECT_WIDTH-1:0] a;
-        input [`OBJECT_WIDTH-1:0] b;
-
+        input [`OBJECT_WIDTH-1:0] a, b;
         integer padding_a, padding_b;
-
         begin
-            // Only apply padding to aircraft
-            padding_a = (a[`OBJ_SPRITE_ID] == 4'd1) ? 40 : 0;
-            padding_b = (b[`OBJ_SPRITE_ID] == 4'd1) ? 40 : 0;
+            // Aircraft use a smaller hitbox than their full sprite rectangle;
+            // bullets use their entire bounding box.
+            padding_a = (a[`OBJ_SPRITE_ID] == 4'd1) ? collision_padding : 0;
+            padding_b = (b[`OBJ_SPRITE_ID] == 4'd1) ? collision_padding : 0;
 
+            // Compare right/left and bottom/top edges after applying padding.
             collision = (
                 (a[`OBJ_X] + a[`OBJ_WIDTH] - padding_a > b[`OBJ_X] + padding_b) &&
                 (a[`OBJ_X] + padding_a < b[`OBJ_X] + b[`OBJ_WIDTH] - padding_b) &&
@@ -142,301 +157,276 @@ module game_logic(
         end
     endfunction
 
-    // Update game state on frame_tick (60Hz)
+    // Check that an entire object is inside the playable area.
+    // Width and height are the object's current (rotated) dimensions.
+    // Reject negative X, any Y inside the HUD, or an object extending
+    // beyond the right or bottom screen edge. The dimensions are zero-extended
+    // and cast to signed so arithmetic with negative coordinates stays signed.
+    function inside_playfield;
+        input signed [12:0] x, y;
+        input [10:0] width, height;
+        begin
+            inside_playfield = (
+                (x >= 0) && (y >= hud_height) &&
+                (x + $signed({2'b00, width}) <= screen_width) &&
+                (y + $signed({2'b00, height}) <= screen_height)
+            );
+        end
+    endfunction
+
+    // Shared movement for aircraft and bullets.
+    // Returns {valid, next_x, next_y}: one validity bit and two 11-bit positions.
+    // This function calculates a proposed position; it does not modify state.
+    // The caller decides whether to stop the aircraft or deactivate a bullet.
+    function [22:0] move_object;
+        input [10:0] x, y, width, height, move_speed;
+        input [1:0] angle;
+        reg signed [12:0] candidate_x, candidate_y;
+        reg valid;
+        begin
+            // Add two leading zero bits before casting to signed. This preserves
+            // the positive unsigned coordinate while allowing negative results.
+            candidate_x = $signed({2'b00, x});
+            candidate_y = $signed({2'b00, y});
+
+            case (angle)
+                2'd0: candidate_x = candidate_x + $signed({2'b00, move_speed}); // Right
+                2'd1: candidate_y = candidate_y + $signed({2'b00, move_speed}); // Down
+                2'd2: candidate_x = candidate_x - $signed({2'b00, move_speed}); // Left
+                2'd3: candidate_y = candidate_y - $signed({2'b00, move_speed}); // Up
+                default: candidate_x = -13'sd1;
+            endcase
+
+            // Validate the complete sprite before narrowing the coordinates.
+            valid = inside_playfield(candidate_x, candidate_y, width, height);
+
+            // Invalid moves return the original position and a zero valid bit.
+            if (valid)
+                move_object = {1'b1, candidate_x[10:0], candidate_y[10:0]};
+            else
+                move_object = {1'b0, x, y};
+        end
+    endfunction
+
+    // Update game state on frame_tick (approximately 60 Hz)
     always @(posedge clk) begin
+        // Reset takes priority over the frame enable.
         if (!rst) begin
-        
             match_timer <= match_duration;
-        
-            // Player 1
-            player_x[0] <= 11'd100;
-            player_y[0] <= 11'd100;
-            player_flipped[0] <= 1'b0;
-            player_angle[0] <= 2'd0;
-            player_alive[0] <= 1'b1;
-            player_1_respawn_cooldown <= 7'd0;
 
-            // Player 2
-            player_x[1] <= 11'd400;
-            player_y[1] <= 11'd280;
-            player_flipped[1] <= 1'b0;
-            player_angle[1] <= 2'd0;
-            player_alive[1] <= 1'b1;
-            player_2_respawn_cooldown <= 7'd0;
-
-            // Reset bullet/rotation cooldown
-           for (p = 0; p < player_num; p = p+1) begin
+            // Reset players
+            for (p = 0; p < player_num; p = p+1) begin
+                player_x[p] <= spawn_x[p];
+                player_y[p] <= spawn_y[p];
+                player_angle[p] <= 2'd0;
+                player_alive[p] <= 1'b1;
+                player_kills[p] <= 8'd0;
                 rotation_cooldown[p] <= 4'd0;
                 bullet_cooldown[p] <= 3'd0;
-                player_kills[p] <= 8'd0;
-
+                player_respawn_cooldown[p] <= 8'd0;
             end
-            
+
             // Reset bullets
-            for (k = 0; k < bullet_num; k = k + 1) begin
+            for (k = 0; k < bullet_num; k = k+1) begin
                 bullet_x[k] <= 11'd0;
                 bullet_y[k] <= 11'd0;
-                bullet_flipped[k] <= 1'b0;
                 bullet_active[k] <= 1'b0;
                 bullet_angle[k] <= 2'd0;
             end
-             
         end
-        else if (frame_tick && !match_over ) begin
-            
-            match_timer <= match_timer - 1;
-            
-            // Update cooldown every frame
-            
-            if (player_1_respawn_cooldown > 0) begin
-                player_1_respawn_cooldown <= player_1_respawn_cooldown - 7'd1;
-            end
+        // Freeze the game when the match ends; otherwise update once per frame.
+        // Non-blocking assignments use the pre-update state for this frame.
+        else if (frame_tick && !match_over) begin
+            match_timer <= match_timer - 12'd1;
 
-            if (player_2_respawn_cooldown > 0) begin
-                player_2_respawn_cooldown <= player_2_respawn_cooldown - 7'd1;
-            end
-
-            // Bullet shooting
+            // Update cooldowns and handle shooting
+            // Stop each counter at zero rather than allowing unsigned underflow.
             for (p = 0; p < player_num; p = p+1) begin
+                if (player_respawn_cooldown[p] > 0)
+                    player_respawn_cooldown[p] <= player_respawn_cooldown[p] - 8'd1;
 
-            // Update individual bullet cooldown
-            if (bullet_cooldown[p] > 0) begin
-                bullet_cooldown[p] <= bullet_cooldown[p] - 3'd1;
-            end
-        
-            fired = 1'b0;
+                if (bullet_cooldown[p] > 0)
+                    bullet_cooldown[p] <= bullet_cooldown[p] - 3'd1;
 
-    if (player_btn[p][0] && player_alive[p]) begin
+                if (rotation_cooldown[p] > 0)
+                    rotation_cooldown[p] <= rotation_cooldown[p] - 4'd1;
 
-        for (k = 0; k < bullets_per_player; k = k+1) begin
+                // Clear the per-player temporary flag before scanning bullet slots.
+                fired = 1'b0;
 
-            // Calculate the player's dedicated bullet slot
-            slot = p * bullets_per_player + k;
+                // Shooting is allowed only while alive and off cooldown.
+                if (player_btn[p][0] && player_alive[p] &&
+                    bullet_cooldown[p] == 3'd0) begin
 
-            if (!bullet_active[slot] &&
-                !fired &&
-                bullet_cooldown[p] == 3'd0) begin
+                    // Calculate the spawn position before allocating a slot.
+                    bullet_spawn_x = $signed({2'b00, player_x[p]});
+                    bullet_spawn_y = $signed({2'b00, player_y[p]});
 
-                bullet_active[slot] <= 1'b1;
-                bullet_angle[slot] <= player_angle[p];
+                    // Position the bullet just beyond the appropriate aircraft edge.
+                    // The long side of the bullet is aligned with its flight direction.
+                    case (player_angle[p])
+                        2'd0: begin // Right edge
+                            bullet_spawn_x = bullet_spawn_x + $signed({2'b00, player_width});
+                            bullet_spawn_y = bullet_spawn_y + $signed({2'b00, bullet_spawn_offset});
+                        end
+                        2'd1: begin // Bottom edge
+                            bullet_spawn_x = bullet_spawn_x + $signed({2'b00, bullet_spawn_offset});
+                            bullet_spawn_y = bullet_spawn_y + $signed({2'b00, player_height});
+                        end
+                        2'd2: begin // Left edge
+                            bullet_spawn_x = bullet_spawn_x - $signed({2'b00, bullet_width});
+                            bullet_spawn_y = bullet_spawn_y + $signed({2'b00, bullet_spawn_offset});
+                        end
+                        2'd3: begin // Top edge
+                            bullet_spawn_x = bullet_spawn_x + $signed({2'b00, bullet_spawn_offset});
+                            bullet_spawn_y = bullet_spawn_y - $signed({2'b00, bullet_width});
+                        end
+                        default: bullet_spawn_x = -13'sd1;
+                    endcase
 
-                fired = 1'b1;
-                bullet_cooldown[p] <= 3'd5;
+                    // Only spawn bullets that fit inside the playable area.
+                    // An invalid shot does not activate a slot or start a cooldown.
+                    if (inside_playfield(
+                        bullet_spawn_x, bullet_spawn_y,
+                        (player_angle[p][0] ? bullet_height : bullet_width),
+                        (player_angle[p][0] ? bullet_width : bullet_height)
+                    )) begin
+                        for (k = 0; k < bullets_per_player; k = k+1) begin
+                            // Player 1 owns slots 0-4; Player 2 owns slots 5-9.
+                            slot = p * bullets_per_player + k;
 
-                case (player_angle[p])
-
-                    // Facing right
-                    2'd0: begin
-                        bullet_x[slot] <= player_x[p] + player_width;
-                        bullet_y[slot] <= player_y[p] + 30;
-                    end
-
-                    // Facing down
-                    2'd1: begin
-                        bullet_x[slot] <= player_x[p] + 30;
-                        bullet_y[slot] <= player_y[p] + player_height;
-                    end
-
-                    // Facing left
-                    2'd2: begin
-                        bullet_x[slot] <= player_x[p] - bullet_width;
-                        bullet_y[slot] <= player_y[p] + 30;
-                    end
-
-                    // Facing up
-                    2'd3: begin
-                        bullet_x[slot] <= player_x[p] + 30;
-                        bullet_y[slot] <= player_y[p] - bullet_width;
-                    end
-
-                            endcase
+                            // Use the first available slot and copy the aircraft angle.
+                            // fired is set immediately to stop later loop iterations
+                            // from allocating another bullet during this frame.
+                            if (!bullet_active[slot] && !fired) begin
+                                bullet_x[slot] <= bullet_spawn_x[10:0];
+                                bullet_y[slot] <= bullet_spawn_y[10:0];
+                                bullet_angle[slot] <= player_angle[p];
+                                bullet_active[slot] <= 1'b1;
+                                bullet_cooldown[p] <= shoot_delay;
+                                fired = 1'b1;
+                            end
                         end
                     end
                 end
             end
 
-            // Active bullets
-            for (k = 0; k < bullet_num; k = k + 1) begin
+            // Update active bullets
+            // Check collisions using the existing frame state before moving bullets.
+            // A newly fired bullet becomes active after this clock edge.
+            for (k = 0; k < bullet_num; k = k+1) begin
                 if (bullet_active[k]) begin
-                    // Collision with Player 1
-                    if (player_alive[0] &&
-                        collision(objects[k + player_num], objects[0])) begin
+                    // Collision with Player 1: deactivate the bullet, start the
+                    // respawn countdown and award Player 2 a point.
+                    if (player_alive[0] && collision(objects[k + player_num], objects[0])) begin
                         player_alive[0] <= 1'b0;
                         bullet_active[k] <= 1'b0;
-                        player_1_respawn_cooldown <= 8'd180;
+                        player_respawn_cooldown[0] <= respawn_delay;
                         player_kills[1] <= player_kills[1] + 8'd1;
                     end
-
-                    // Collision with Player 2
-                    else if (player_alive[1] &&
-                        collision(objects[k + player_num], objects[1])) begin
+                    // Collision with Player 2: award Player 1 a point instead.
+                    // The else-if gives Player 1 collision priority if both overlap.
+                    else if (player_alive[1] && collision(objects[k + player_num], objects[1])) begin
                         player_alive[1] <= 1'b0;
                         bullet_active[k] <= 1'b0;
-                        player_2_respawn_cooldown <= 8'd180;
+                        player_respawn_cooldown[1] <= respawn_delay;
                         player_kills[0] <= player_kills[0] + 8'd1;
-
                     end
+                    // Move the bullet if it has not collided. The object array
+                    // already holds its rotated width and height.
+                    // Unpack the function result directly into named temporaries.
                     else begin
-                        case (bullet_angle[k])
+                        {movement_valid, next_x, next_y} = move_object(
+                            bullet_x[k], bullet_y[k],
+                            objects[k + player_num][`OBJ_WIDTH],
+                            objects[k + player_num][`OBJ_HEIGHT],
+                            bullet_speed, bullet_angle[k]
+                        );
 
-                            // Right
-                            2'd0: begin
-                                if (bullet_x[k] <=
-                                    screen_width - bullet_width - bullet_speed) begin
-                                    bullet_x[k] <= bullet_x[k] + bullet_speed;
-                                end
-                                else begin
-                                    bullet_active[k] <= 1'b0;
-                                end
-                            end
-
-                            // Down
-                            2'd1: begin
-                                if (bullet_y[k] <=
-                                    screen_height - bullet_width - bullet_speed) begin
-                                    bullet_y[k] <= bullet_y[k] + bullet_speed;
-                                end
-                                else begin
-                                    bullet_active[k] <= 1'b0;
-                                end
-                            end
-
-                            // Left
-                            2'd2: begin
-                                if (bullet_x[k] >= bullet_speed) begin
-                                    bullet_x[k] <= bullet_x[k] - bullet_speed;
-                                end
-                                else begin
-                                    bullet_active[k] <= 1'b0;
-                                end
-                            end
-
-                            // Up
-                            2'd3: begin
-                                if (bullet_y[k] >= bullet_speed + hud_height) begin
-                                    bullet_y[k] <= bullet_y[k] - bullet_speed;
-                                end
-                                else begin
-                                    bullet_active[k] <= 1'b0;
-                                end
-                            end
-                        endcase
+                        if (movement_valid) begin
+                            bullet_x[k] <= next_x;
+                            bullet_y[k] <= next_y;
+                        end
+                        // Recycle the slot when the next move leaves the playfield.
+                        else begin
+                            bullet_active[k] <= 1'b0;
+                        end
                     end
                 end
             end
 
-            // Aircraft collision
+            // Aircraft collision (no points awarded for this collision itself).
+            // Both aircraft become inactive and begin their respawn countdowns.
             if (player_alive[0] && player_alive[1]) begin
                 if (collision(objects[0], objects[1])) begin
                     player_alive[0] <= 1'b0;
                     player_alive[1] <= 1'b0;
-
-                    player_1_respawn_cooldown <= 8'd180;
-                    player_2_respawn_cooldown <= 8'd180;
+                    player_respawn_cooldown[0] <= respawn_delay;
+                    player_respawn_cooldown[1] <= respawn_delay;
                 end
             end
 
-            // Respawn Player 1
-            if (!player_alive[0] &&
-                player_1_respawn_cooldown == 8'd0) begin
+            // Respawn Player 1 once dead and the cooldown has reached zero.
+            // Restore the initial coordinates and right-facing orientation.
+            if (!player_alive[0] && player_respawn_cooldown[0] == 8'd0) begin
                 player_alive[0] <= 1'b1;
-                player_x[0] <= 11'd100;
-                player_y[0] <= 11'd100;
+                player_x[0] <= spawn_x[0];
+                player_y[0] <= spawn_y[0];
                 player_angle[0] <= 2'd0;
             end
 
-            // Respawn Player 2
-            if (!player_alive[1] &&
-                player_2_respawn_cooldown == 8'd0) begin
+            // Respawn Player 2 under the same conditions, at its own spawn point.
+            if (!player_alive[1] && player_respawn_cooldown[1] == 8'd0) begin
                 player_alive[1] <= 1'b1;
-                player_x[1] <= 11'd400;
-                player_y[1] <= 11'd280;
+                player_x[1] <= spawn_x[1];
+                player_y[1] <= spawn_y[1];
                 player_angle[1] <= 2'd0;
             end
 
             // Player movement and rotation
             for (p = 0; p < player_num; p = p+1) begin
+                if (player_alive[p]) begin
+                    // Calculate the next position in the current facing direction.
+                    // Forward movement has priority if both keys are pressed and
+                    // the forward position is valid.
+                    {movement_valid, next_x, next_y} = move_object(
+                        player_x[p], player_y[p], player_width, player_height,
+                        speed, player_angle[p]
+                    );
 
-            // Update individual rotation cooldown
-             if (rotation_cooldown[p] > 0) begin
-                 rotation_cooldown[p] <= rotation_cooldown[p] - 4'd1;
-             end
+                    if (player_btn[p][1] && movement_valid) begin
+                        player_x[p] <= next_x;
+                        player_y[p] <= next_y;
+                    end
+                    // Backward movement: XOR with 2'b10 toggles the high angle bit
+                    // (0 <-> 2, 1 <-> 3) without changing the aircraft orientation.
+                    else if (player_btn[p][4]) begin
+                        {movement_valid, next_x, next_y} = move_object(
+                            player_x[p], player_y[p], player_width, player_height,
+                            speed, player_angle[p] ^ 2'b10
+                        );
 
-            if (player_alive[p]) begin
+                        if (movement_valid) begin
+                            player_x[p] <= next_x;
+                            player_y[p] <= next_y;
+                        end
+                    end
 
-            // Forward and backward movement
-            case (player_angle[p])
-
-            // Facing right (0 degrees)
-            2'd0: begin
-                if (player_btn[p][1] && player_x[p] <=
-                    screen_width - player_width - speed) begin
-
-                    player_x[p] <= player_x[p] + speed;
-                end
-                else if (player_btn[p][4] && player_x[p] >= speed) begin
-
-                    player_x[p] <= player_x[p] - speed;
-                end
-            end
-
-            // Facing down (90 degrees)
-            2'd1: begin
-                if (player_btn[p][1] && player_y[p] <=
-                    screen_height - player_height - speed) begin
-
-                    player_y[p] <= player_y[p] + speed;
-                end
-                else if (player_btn[p][4] && player_y[p] >= speed + hud_height) begin
-
-                    player_y[p] <= player_y[p] - speed;
-                end
-            end
-
-            // Facing left (180 degrees)
-            2'd2: begin
-                if (player_btn[p][1] && player_x[p] >= speed) begin
-
-                    player_x[p] <= player_x[p] - speed;
-                end
-                else if (player_btn[p][4] && player_x[p] <=
-                         screen_width - player_width - speed) begin
-
-                    player_x[p] <= player_x[p] + speed;
+                    // Aircraft rotation
+                    // A 2-bit angle naturally wraps between 0 and 3. Rotation
+                    // is independent of movement and limited by its own cooldown.
+                    if (rotation_cooldown[p] == 4'd0) begin
+                        if (player_btn[p][2]) begin
+                            player_angle[p] <= player_angle[p] - 2'd1;
+                            rotation_cooldown[p] <= rotation_delay;
+                        end
+                        else if (player_btn[p][3]) begin
+                            player_angle[p] <= player_angle[p] + 2'd1;
+                            rotation_cooldown[p] <= rotation_delay;
+                        end
+                    end
                 end
             end
-
-            // Facing up (270 degrees)
-            2'd3: begin
-                if (player_btn[p][1] && player_y[p] >= speed + hud_height) begin
-
-                    player_y[p] <= player_y[p] - speed;
-                end
-                else if (player_btn[p][4] && player_y[p] <=
-                         screen_height - player_height - speed) begin
-
-                    player_y[p] <= player_y[p] + speed;
-                end
-            end
-
-        endcase
-
-        // Aircraft rotation
-        if (rotation_cooldown[p] == 0) begin
-
-            if (player_btn[p][2]) begin
-                player_angle[p] <= player_angle[p] - 2'd1;
-                rotation_cooldown[p] <= 4'd11;
-            end
-
-            else if (player_btn[p][3]) begin
-                player_angle[p] <= player_angle[p] + 2'd1;
-                rotation_cooldown[p] <= 4'd11;
-            end
-
         end
     end
-end
-end
-    end
-    endmodule
+endmodule
