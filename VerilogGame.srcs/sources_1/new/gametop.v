@@ -26,6 +26,8 @@ module gametop(
     wire [7:0] player_1_score, player_2_score;
     wire [5:0] remaining_seconds;
     wire [1:0] winner;
+    wire [1:0] game_state;
+    wire menu_selection;
 
     game_logic game_logic_inst(
         .clk(pixclk),
@@ -37,7 +39,9 @@ module gametop(
         .player_1_score(player_1_score),
         .player_2_score(player_2_score),
         .remaining_seconds(remaining_seconds),
-        .winner(winner)
+        .winner(winner),
+        .game_state(game_state),
+        .menu_selection(menu_selection)
     );
 
     //106.4MHz clock
@@ -73,7 +77,9 @@ module gametop(
         .player_1_score(player_1_score),
         .player_2_score(player_2_score),
         .remaining_seconds(remaining_seconds),
-        .winner(winner)
+        .winner(winner),
+        .game_state(game_state),
+        .menu_selection(menu_selection)
         
     );
 

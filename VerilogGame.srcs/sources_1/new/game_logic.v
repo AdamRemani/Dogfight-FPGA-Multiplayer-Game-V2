@@ -1,11 +1,14 @@
 `timescale 1ns / 1ps
 `include "game_types.vh"
 
+// Maintains the state of the dogfight game: players, bullets, collisions,
+// scores and match time. The renderer receives a packed snapshot of the objects.
+// All persistent game state is updated on the pixel clock, with frame_tick
+// acting as a clock enable for gameplay updates.
 module game_logic(
     input clk,
-    input rst,                  
-    input frame_tick,  // One pulse per VGA frame
-    
+    input rst,                  // Active-low synchronous reset
+    input frame_tick,           // One pulse per VGA frame
     // Key bits: [0] shoot, [1] forward, [2] rotate left,
     // [3] rotate right, [4] backward.
     input [4:0] player_1_keys,
@@ -14,7 +17,9 @@ module game_logic(
     output [7:0] player_1_score,
     output [7:0] player_2_score,
     output [5:0] remaining_seconds,
-    output [1:0] winner,        // 0 = playing, 1 = P1, 2 = P2, 3 = draw
+    output [1:0] winner,        // 0 = undecided, 1 = P1, 2 = P2, 3 = draw
+    output reg [1:0] game_state,
+    output reg menu_selection,  // 0 = Replay, 1 = Back to Menu
     output reg [`BLOCK_NUM*`OBJECT_WIDTH-1:0] objects_bus
 );
 
@@ -22,7 +27,7 @@ module game_logic(
     localparam player_num = 2;
     localparam integer screen_width = 1440;
     localparam integer screen_height = 900;
-    localparam integer hud_height = 100; // Top of screen reserved for HUD
+    localparam integer hud_height = 164; // 100-pixel Info bar + 64-pixel gameplay HUD
     localparam frame_rate = 12'd60;      // Nominal frames per second
     localparam match_duration = 12'd3600; // 60 seconds at nominal frame rate
 
@@ -72,7 +77,7 @@ module game_logic(
     assign player_btn[0] = player_1_keys;
     assign player_btn[1] = player_2_keys;
     assign spawn_x[0] = 11'd100;
-    assign spawn_y[0] = 11'd100;
+    assign spawn_y[0] = hud_height;
     assign spawn_x[1] = 11'd400;
     assign spawn_y[1] = 11'd280;
 
@@ -88,6 +93,86 @@ module game_logic(
     assign winner = !match_over ? 2'd0 :
         (player_kills[0] > player_kills[1]) ? 2'd1 :
         (player_kills[1] > player_kills[0]) ? 2'd2 : 2'd3;
+
+    // Game lifecycle selected by the players.
+    localparam MENU    = 2'd0;
+    localparam PLAYING = 2'd1;
+    localparam RESULTS = 2'd2;
+
+    // Sample the keyboard once per frame to recognise new presses.
+    reg [4:0] previous_keys;
+    wire up_pressed, down_pressed, confirm_pressed;
+    assign up_pressed = player_1_keys[1] && !previous_keys[1];
+    assign down_pressed = player_1_keys[4] && !previous_keys[4];
+    assign confirm_pressed = player_1_keys[0] && !previous_keys[0];
+
+    // A new match uses the existing reset logic, without resetting the FPGA.
+    wire start_match;
+    assign start_match = frame_tick && confirm_pressed &&
+        ((game_state == MENU) ||
+         (game_state == RESULTS && !menu_selection));
+
+    // Prevent the Space press used to start a match from firing a bullet.
+    // Shooting is enabled again as soon as Player 1 releases Space.
+    reg start_space_held;
+    always @(posedge clk) begin
+        if (!rst)
+            start_space_held <= 1'b0;
+        else if (start_match)
+            start_space_held <= 1'b1;
+        else if (!player_1_keys[0])
+            start_space_held <= 1'b0;
+    end
+
+    // Game state and menu selection.
+    always @(posedge clk) begin
+        if (!rst) begin
+            game_state <= MENU;
+            menu_selection <= 1'b0;
+            previous_keys <= 5'b00000;
+        end
+        else begin
+            if (frame_tick)
+                previous_keys <= player_1_keys;
+
+            case (game_state)
+                MENU: begin
+                    if (start_match)
+                        game_state <= PLAYING;
+                end
+
+                PLAYING: begin
+                    if (match_over) begin
+                        game_state <= RESULTS;
+                        menu_selection <= 1'b0;
+                    end
+                end
+
+                RESULTS: begin
+                    if (frame_tick) begin
+                        // Confirm the currently highlighted option.
+                        if (confirm_pressed) begin
+                            if (menu_selection == 1'b0)
+                                game_state <= PLAYING;
+                            else begin
+                                game_state <= MENU;
+                                menu_selection <= 1'b0;
+                            end
+                        end
+                        else if (up_pressed)
+                            menu_selection <= 1'b0;
+                        else if (down_pressed)
+                            menu_selection <= 1'b1;
+                    end
+                end
+
+                default: begin
+                    game_state <= MENU;
+                    menu_selection <= 1'b0;
+                end
+            endcase
+        end
+    end
 
     // Game objects and temporary variables
     reg [`OBJECT_WIDTH-1:0] objects [0:`BLOCK_NUM-1];
@@ -210,8 +295,8 @@ module game_logic(
 
     // Update game state on frame_tick (approximately 60 Hz)
     always @(posedge clk) begin
-        // Reset takes priority over the frame enable.
-        if (!rst) begin
+        // Reset the match on FPGA reset, Play or Replay.
+        if (!rst || start_match) begin
             match_timer <= match_duration;
 
             // Reset players
@@ -234,9 +319,9 @@ module game_logic(
                 bullet_angle[k] <= 2'd0;
             end
         end
-        // Freeze the game when the match ends; otherwise update once per frame.
+        // Only update gameplay while a match is being played.
         // Non-blocking assignments use the pre-update state for this frame.
-        else if (frame_tick && !match_over) begin
+        else if (frame_tick && game_state == PLAYING && !match_over) begin
             match_timer <= match_timer - 12'd1;
 
             // Update cooldowns and handle shooting
@@ -256,6 +341,7 @@ module game_logic(
 
                 // Shooting is allowed only while alive and off cooldown.
                 if (player_btn[p][0] && player_alive[p] &&
+                    (p != 0 || !start_space_held) &&
                     bullet_cooldown[p] == 3'd0) begin
 
                     // Calculate the spawn position before allocating a slot.
