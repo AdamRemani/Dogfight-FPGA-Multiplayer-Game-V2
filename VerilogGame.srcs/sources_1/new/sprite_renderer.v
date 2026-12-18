@@ -15,6 +15,7 @@ module sprite_renderer(
     localparam plane_height = 11'd100;
     localparam bullet_width = 11'd57;
     localparam bullet_height = 11'd39;
+    localparam balloon_width = 11'd29;
 
     // Game objects
     reg [`OBJECT_WIDTH-1:0] objects [0:`BLOCK_NUM-1];
@@ -36,6 +37,10 @@ module sprite_renderer(
     // Bullet ROM signals
     reg [11:0] bullet_address;
     wire [11:0] bullet_colour;
+
+    // Balloon ROM signals. 29 * 64 = 1856 pixels, requiring 11 address bits.
+    reg [10:0] blue_balloon_address, gold_balloon_address;
+    wire [11:0] blue_balloon_colour, gold_balloon_colour;
 
 
     // Player 1 sprite ROM
@@ -59,6 +64,20 @@ module sprite_renderer(
         .douta(bullet_colour)
     );
 
+
+    // One blue ROM is shared by all four blue balloons, because their
+    // horizontal lanes never overlap. The rare gold balloon has its own ROM.
+    blue_balloon_rom blue_balloon_rom_inst (
+        .clka(clk),
+        .addra(blue_balloon_address),
+        .douta(blue_balloon_colour)
+    );
+
+    gold_balloon_rom gold_balloon_rom_inst (
+        .clka(clk),
+        .addra(gold_balloon_address),
+        .douta(gold_balloon_colour)
+    );
 
     // Returns true if the current pixel is inside an object
     function block;
@@ -119,6 +138,8 @@ module sprite_renderer(
         plane_address[0] = 14'd0;
         plane_address[1] = 14'd0;
         bullet_address = 12'd0;
+        blue_balloon_address = 11'd0;
+        gold_balloon_address = 11'd0;
 
         local_x = 11'd0;
         local_y = 11'd0;
@@ -198,6 +219,26 @@ module sprite_renderer(
                             sprite_colour = bullet_colour;
                             sprite_visible = 1'b1;
 
+                        end
+                    end
+
+                    // Blue balloon (29x64, always upright)
+                    4'd3: begin
+                        blue_balloon_address = local_y * balloon_width + local_x;
+
+                        if (blue_balloon_colour != 12'h000) begin
+                            sprite_colour = blue_balloon_colour;
+                            sprite_visible = 1'b1;
+                        end
+                    end
+
+                    // Gold balloon (29x64, always upright)
+                    4'd4: begin
+                        gold_balloon_address = local_y * balloon_width + local_x;
+
+                        if (gold_balloon_colour != 12'h000) begin
+                            sprite_colour = gold_balloon_colour;
+                            sprite_visible = 1'b1;
                         end
                     end
 

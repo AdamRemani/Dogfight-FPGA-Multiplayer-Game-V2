@@ -1,7 +1,7 @@
 `timescale 1ns / 1ps
 `include "game_types.vh"
 
-// Maintains the state of the dogfight game: players, bullets, collisions,
+// Maintains the state of the dogfight game: players, bullets, balloons, collisions,
 // scores and match time. The renderer receives a packed snapshot of the objects.
 // All persistent game state is updated on the pixel clock, with frame_tick
 // acting as a clock enable for gameplay updates.
@@ -49,6 +49,19 @@ module game_logic(
     localparam shoot_delay = 3'd5;       // Minimum frames between successful shots
     localparam bullet_spawn_offset = 11'd30; // Offset along the side of the aircraft
 
+    // Balloon parameters: four common blue balloons and one rare gold balloon.
+    localparam blue_balloon_num = 4;
+    localparam balloon_num = blue_balloon_num + 1;
+    localparam gold_balloon_slot = blue_balloon_num;
+    localparam balloon_width = 11'd29;
+    localparam balloon_height = 11'd64;
+    localparam balloon_speed = 11'd1;            // Rise one pixel per frame
+    localparam blue_respawn_delay = 10'd180;      // Three seconds
+    localparam gold_respawn_delay = 10'd900;      // Fifteen seconds
+    localparam blue_balloon_points = 8'd1;
+    localparam gold_balloon_points = 8'd3;
+    localparam balloon_spawn_y = screen_height - balloon_height;
+
     // Player state: each array index identifies one player.
     // Positions describe the top-left corner of the sprite.
     // Angle encoding: 0 = right, 1 = down, 2 = left, 3 = up.
@@ -56,7 +69,7 @@ module game_logic(
     reg [10:0] player_y [0:player_num-1];
     reg [1:0] player_angle [0:player_num-1];
     reg player_alive [0:player_num-1];
-    reg [7:0] player_kills [0:player_num-1];
+    reg [7:0] player_kills [0:player_num-1]; // Total points: aircraft and balloons
     reg [7:0] player_respawn_cooldown [0:player_num-1];
     reg [3:0] rotation_cooldown [0:player_num-1];
     reg [2:0] bullet_cooldown [0:player_num-1];
@@ -67,6 +80,29 @@ module game_logic(
     reg [10:0] bullet_y [0:bullet_num-1];
     reg [1:0] bullet_angle [0:bullet_num-1];
     reg bullet_active [0:bullet_num-1];
+
+    // Balloon state: the X coordinate is constant; Y changes as the balloon rises.
+    wire [10:0] balloon_x [0:balloon_num-1];
+    reg [10:0] balloon_y [0:balloon_num-1];
+    reg balloon_active [0:balloon_num-1];
+    // Ten bits are required to store the gold balloon's 900-frame cooldown.
+    reg [9:0] balloon_cooldown [0:balloon_num-1];
+    wire [10:0] balloon_initial_y [0:balloon_num-1];
+
+    // Non-overlapping horizontal lanes allow one ROM per balloon colour.
+    // The gold balloon rises near the centre of the screen.
+    assign balloon_x[0] = 11'd200;
+    assign balloon_x[1] = 11'd460;
+    assign balloon_x[2] = 11'd950;
+    assign balloon_x[3] = 11'd1210;
+    assign balloon_x[gold_balloon_slot] = 11'd705;
+
+    // Stagger the initial blue balloons vertically.
+    assign balloon_initial_y[0] = balloon_spawn_y;
+    assign balloon_initial_y[1] = 11'd700;
+    assign balloon_initial_y[2] = 11'd560;
+    assign balloon_initial_y[3] = 11'd420;
+    assign balloon_initial_y[gold_balloon_slot] = balloon_spawn_y;
 
     // Player inputs and spawn positions
     // Use arrays so both players can be accessed by the same loop index.
@@ -196,6 +232,14 @@ module game_logic(
     // Game objects and temporary variables
     reg [`OBJECT_WIDTH-1:0] objects [0:`BLOCK_NUM-1];
     integer i, j, g, k, p, slot;
+    integer b, b_obj;
+
+    // Temporary per-frame collision and scoring flags. Blocking assignments
+    // let later bullet iterations see a target that was hit earlier this frame.
+    reg [balloon_num-1:0] balloon_hit;
+    reg [player_num-1:0] plane_hit;
+    reg bullet_hit_balloon;
+    reg [7:0] score_delta [0:player_num-1];
     // Blocking-assigned temporary values are consumed immediately in the
     // clocked process, unlike the non-blocking updates to game state.
     reg fired;                  // Prevent more than one shot per player per frame
@@ -206,9 +250,9 @@ module game_logic(
     // detected before storing them in the unsigned bullet position registers.
     reg signed [12:0] bullet_spawn_x, bullet_spawn_y;
 
-    // Pack player and bullet attributes into the shared object format.
+    // Pack aircraft, bullets and balloons into the shared object format.
     // Field order must match the bit ranges defined in game_types.vh.
-    // The first player_num entries are aircraft; the remaining entries are bullets.
+    // Aircraft are first, then bullet slots, then balloon slots.
     always @* begin
         for (j = 0; j < player_num; j = j+1) begin
             objects[j] = {
@@ -226,6 +270,17 @@ module game_logic(
                 (bullet_angle[i][0] ? bullet_height : bullet_width),
                 (bullet_angle[i][0] ? bullet_width : bullet_height),
                 12'h400, 4'd2, bullet_active[i]
+            };
+        end
+
+        // Balloon sprite IDs: 3 = blue, 4 = gold. Both use a 29x64 ROM sprite.
+        for (b_obj = 0; b_obj < balloon_num; b_obj = b_obj+1) begin
+            objects[player_num + bullet_num + b_obj] = {
+                2'd0, balloon_x[b_obj], balloon_y[b_obj],
+                balloon_width, balloon_height,
+                12'h000, // Balloon colours are supplied by their sprite ROMs.
+                (b_obj == gold_balloon_slot ? 4'd4 : 4'd3),
+                balloon_active[b_obj]
             };
         end
     end
@@ -247,7 +302,7 @@ module game_logic(
         integer padding_a, padding_b;
         begin
             // Aircraft use a smaller hitbox than their full sprite rectangle;
-            // bullets use their entire bounding box.
+            // bullets and balloons use their entire bounding box.
             padding_a = (a[`OBJ_SPRITE_ID] == 4'd1) ? collision_padding : 0;
             padding_b = (b[`OBJ_SPRITE_ID] == 4'd1) ? collision_padding : 0;
 
@@ -337,12 +392,28 @@ module game_logic(
                 bullet_active[k] <= 1'b0;
                 bullet_angle[k] <= 2'd0;
             end
+
+            // Blue balloons start visible. The gold balloon makes its first
+            // appearance after 900 gameplay frames, not during the menu.
+            for (b = 0; b < balloon_num; b = b+1) begin
+                balloon_y[b] <= balloon_initial_y[b];
+                balloon_active[b] <= (b != gold_balloon_slot);
+                balloon_cooldown[b] <= (b == gold_balloon_slot) ?
+                                       gold_respawn_delay : 10'd0;
+            end
         end
         // Only update gameplay while a match is being played.
         // Skip the pause-entry frame too, so all match data freezes immediately.
         // Non-blocking assignments use the pre-update state for this frame.
         else if (frame_tick && game_state == PLAYING && !match_over && !pause_pressed) begin
             match_timer <= match_timer - 12'd1;
+
+            // Clear temporary scoring flags once per frame.
+            balloon_hit = {balloon_num{1'b0}};
+            plane_hit = {player_num{1'b0}};
+            for (p = 0; p < player_num; p = p+1) begin
+                score_delta[p] = 8'd0;
+            end
 
             // Update cooldowns and handle shooting
             // Stop each counter at zero rather than allowing unsigned underflow.
@@ -428,7 +499,12 @@ module game_logic(
                         player_alive[0] <= 1'b0;
                         bullet_active[k] <= 1'b0;
                         player_respawn_cooldown[0] <= respawn_delay;
-                        player_kills[1] <= player_kills[1] + 8'd1;
+                        // Multiple bullets may vanish against the same aircraft,
+                        // but its destruction awards one point only.
+                        if (!plane_hit[0]) begin
+                            score_delta[1] = score_delta[1] + 8'd1;
+                            plane_hit[0] = 1'b1;
+                        end
                     end
                     // Collision with Player 2: award Player 1 a point instead.
                     // The else-if gives Player 1 collision priority if both overlap.
@@ -436,28 +512,95 @@ module game_logic(
                         player_alive[1] <= 1'b0;
                         bullet_active[k] <= 1'b0;
                         player_respawn_cooldown[1] <= respawn_delay;
-                        player_kills[0] <= player_kills[0] + 8'd1;
+                        if (!plane_hit[1]) begin
+                            score_delta[0] = score_delta[0] + 8'd1;
+                            plane_hit[1] = 1'b1;
+                        end
                     end
-                    // Move the bullet if it has not collided. The object array
-                    // already holds its rotated width and height.
-                    // Unpack the function result directly into named temporaries.
                     else begin
-                        {movement_valid, next_x, next_y} = move_object(
-                            bullet_x[k], bullet_y[k],
-                            objects[k + player_num][`OBJ_WIDTH],
-                            objects[k + player_num][`OBJ_HEIGHT],
-                            bullet_speed, bullet_angle[k]
-                        );
+                        // Aircraft hits retain priority. If no plane was hit,
+                        // test the same bullet against the active balloons.
+                        bullet_hit_balloon = 1'b0;
+                        for (b = 0; b < balloon_num; b = b+1) begin
+                            if (!bullet_hit_balloon && balloon_active[b] &&
+                                collision(objects[k + player_num],
+                                          objects[player_num + bullet_num + b])) begin
 
-                        if (movement_valid) begin
-                            bullet_x[k] <= next_x;
-                            bullet_y[k] <= next_y;
+                                bullet_active[k] <= 1'b0;
+                                bullet_hit_balloon = 1'b1;
+
+                                // Award only the first hit on this balloon this frame.
+                                // Dividing the bullet slot by five gives its owner.
+                                if (!balloon_hit[b]) begin
+                                    score_delta[k / bullets_per_player] =
+                                        score_delta[k / bullets_per_player] +
+                                        (b == gold_balloon_slot ?
+                                         gold_balloon_points : blue_balloon_points);
+                                    balloon_hit[b] = 1'b1;
+                                end
+                            end
                         end
-                        // Recycle the slot when the next move leaves the playfield.
-                        else begin
-                            bullet_active[k] <= 1'b0;
+
+                        // Move the bullet only if no aircraft or balloon was hit.
+                        if (!bullet_hit_balloon) begin
+                            {movement_valid, next_x, next_y} = move_object(
+                                bullet_x[k], bullet_y[k],
+                                objects[k + player_num][`OBJ_WIDTH],
+                                objects[k + player_num][`OBJ_HEIGHT],
+                                bullet_speed, bullet_angle[k]
+                            );
+
+                            if (movement_valid) begin
+                                bullet_x[k] <= next_x;
+                                bullet_y[k] <= next_y;
+                            end
+                            // Recycle the slot when the next move leaves the playfield.
+                            else begin
+                                bullet_active[k] <= 1'b0;
+                            end
                         end
                     end
+                end
+            end
+
+            // Award each player all points earned this frame in one registered
+            // update. Separate non-blocking increments would overwrite each other.
+            for (p = 0; p < player_num; p = p+1) begin
+                player_kills[p] <= player_kills[p] + score_delta[p];
+            end
+
+            // Balloons rise while visible, then wait for their type-specific
+            // delay after a hit or reaching the top. No points for escaping.
+            // Aircraft never interact with balloon state.
+            for (b = 0; b < balloon_num; b = b+1) begin
+                if (balloon_hit[b]) begin
+                    balloon_active[b] <= 1'b0;
+                    balloon_cooldown[b] <= (b == gold_balloon_slot) ?
+                                           gold_respawn_delay : blue_respawn_delay;
+                end
+                else if (balloon_active[b]) begin
+                    {movement_valid, next_x, next_y} = move_object(
+                        balloon_x[b], balloon_y[b], balloon_width, balloon_height,
+                        balloon_speed, 2'd3
+                    );
+
+                    if (movement_valid) begin
+                        balloon_y[b] <= next_y;
+                    end
+                    else begin
+                        balloon_active[b] <= 1'b0;
+                        balloon_cooldown[b] <= (b == gold_balloon_slot) ?
+                                               gold_respawn_delay : blue_respawn_delay;
+                    end
+                end
+                // Reactivate after 180 (blue) or 900 (gold) gameplay ticks.
+                else if (balloon_cooldown[b] > 10'd1) begin
+                    balloon_cooldown[b] <= balloon_cooldown[b] - 10'd1;
+                end
+                else begin
+                    balloon_y[b] <= balloon_spawn_y;
+                    balloon_active[b] <= 1'b1;
+                    balloon_cooldown[b] <= 10'd0;
                 end
             end
 
