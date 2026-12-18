@@ -23,6 +23,7 @@ module gametop(
     wire [3:0] draw_r, draw_g, draw_b;
     wire [10:0] curr_x, curr_y;
     wire [4:0] player_1_keys, player_2_keys;
+    wire pause_key;
     wire [7:0] player_1_score, player_2_score;
     wire [5:0] remaining_seconds;
     wire [1:0] winner;
@@ -35,6 +36,7 @@ module gametop(
         .frame_tick(frame_tick),
         .player_1_keys(player_1_keys),
         .player_2_keys(player_2_keys),
+        .pause_key(pause_key),
         .objects_bus(objects_bus),
         .player_1_score(player_1_score),
         .player_2_score(player_2_score),
@@ -89,7 +91,8 @@ module gametop(
         .PS2_CLK(PS2_CLK),
         .PS2_DATA(PS2_DATA),
         .player_1_keys(player_1_keys),
-        .player_2_keys(player_2_keys)
+        .player_2_keys(player_2_keys),
+        .pause_key(pause_key)
     );
 
 endmodule

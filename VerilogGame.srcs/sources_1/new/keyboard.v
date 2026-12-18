@@ -6,7 +6,8 @@ module keyboard(
     input PS2_CLK, 
     input PS2_DATA, 
     output reg [4:0] player_1_keys,
-    output reg [4:0] player_2_keys
+    output reg [4:0] player_2_keys,
+    output reg pause_key
     );
     
     //Pix clk runs at 106.4MHz
@@ -89,6 +90,7 @@ always @(posedge clk) begin
     if (!rst) begin
         player_1_keys <= 5'b00000;
         player_2_keys <= 5'b00000;
+        pause_key <= 1'b0;
         released <= 1'b0;
     end
 
@@ -115,6 +117,9 @@ always @(posedge clk) begin
                 8'h3B: player_2_keys[2] <= !released; // J
                 8'h4B: player_2_keys[3] <= !released; // L
                 8'h42: player_2_keys[4] <= !released; // K
+
+                // Game controls
+                8'h4D: pause_key <= !released; // P
 
                 default: begin
                 end

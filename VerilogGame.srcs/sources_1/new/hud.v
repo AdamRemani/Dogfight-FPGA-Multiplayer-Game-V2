@@ -29,6 +29,7 @@ module hud(
     localparam MENU = 2'd0;
     localparam PLAYING = 2'd1;
     localparam RESULTS = 2'd2;
+    localparam PAUSED = 2'd3;
     localparam selected_colour = 12'hFF0;
 
     wire text_pixel;
@@ -117,23 +118,31 @@ module hud(
                     text_y = 11'd116;
                 end
 
-                RESULTS: begin
+                RESULTS, PAUSED: begin
                     if (curr_y >= 11'd240 && curr_y < 11'd272) begin
-                        case (winner)
-                            2'd1: message = "             PLAYER 1 WINS              ";
-                            2'd2: message = "             PLAYER 2 WINS              ";
-                            2'd3: message = "                  DRAW                  ";
-                            default: message = {text_length{8'h20}};
-                        endcase
+                        if (game_state == PAUSED)
+                            message = "              GAME PAUSED               ";
+                        else begin
+                            case (winner)
+                                2'd1: message = "             PLAYER 1 WINS              ";
+                                2'd2: message = "             PLAYER 2 WINS              ";
+                                2'd3: message = "                  DRAW                  ";
+                                default: message = {text_length{8'h20}};
+                            endcase
+                        end
                         text_y = 11'd240;
                     end
-                    else if (curr_y >= 11'd320 && curr_y < 11'd352) begin
+                    else if (game_state == RESULTS &&
+                             curr_y >= 11'd320 && curr_y < 11'd352) begin
                         message = {{15{8'h20}}, player_1_digits, " - ",
                                    player_2_digits, {16{8'h20}}};
                         text_y = 11'd320;
                     end
                     else if (curr_y >= 11'd430 && curr_y < 11'd462) begin
-                        message = menu_selection ? "                 REPLAY                 " : "               > REPLAY <               ";
+                        if (game_state == PAUSED)
+                            message = menu_selection ? "                 RESUME                 " : "               > RESUME <               ";
+                        else
+                            message = menu_selection ? "                 REPLAY                 " : "               > REPLAY <               ";
                         text_y = 11'd430;
                         if (!menu_selection)
                             current_text_colour = selected_colour;
@@ -168,7 +177,7 @@ module hud(
         .pixel_on(text_pixel)
     );
 
-    // In Menu and Results the interface covers the whole active display.
+    // In Menu, Pause and Results the interface covers the whole active display.
     // During gameplay only the two existing bars are drawn.
     assign hud_visible = (game_state != PLAYING) || (curr_y < total_height);
     assign hud_colour = text_pixel ? current_text_colour :

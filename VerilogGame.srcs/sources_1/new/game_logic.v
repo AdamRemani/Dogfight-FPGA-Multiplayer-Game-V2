@@ -13,13 +13,14 @@ module game_logic(
     // [3] rotate right, [4] backward.
     input [4:0] player_1_keys,
     input [4:0] player_2_keys,
+    input pause_key,
 
     output [7:0] player_1_score,
     output [7:0] player_2_score,
     output [5:0] remaining_seconds,
     output [1:0] winner,        // 0 = undecided, 1 = P1, 2 = P2, 3 = draw
     output reg [1:0] game_state,
-    output reg menu_selection,  // 0 = Replay, 1 = Back to Menu
+    output reg menu_selection,  // 0 = Replay/Resume, 1 = Back to Menu
     output reg [`BLOCK_NUM*`OBJECT_WIDTH-1:0] objects_bus
 );
 
@@ -98,13 +99,16 @@ module game_logic(
     localparam MENU    = 2'd0;
     localparam PLAYING = 2'd1;
     localparam RESULTS = 2'd2;
+    localparam PAUSED  = 2'd3;
 
     // Sample the keyboard once per frame to recognise new presses.
     reg [4:0] previous_keys;
-    wire up_pressed, down_pressed, confirm_pressed;
+    reg previous_pause_key;
+    wire up_pressed, down_pressed, confirm_pressed, pause_pressed;
     assign up_pressed = player_1_keys[1] && !previous_keys[1];
     assign down_pressed = player_1_keys[4] && !previous_keys[4];
     assign confirm_pressed = player_1_keys[0] && !previous_keys[0];
+    assign pause_pressed = pause_key && !previous_pause_key;
 
     // A new match uses the existing reset logic, without resetting the FPGA.
     wire start_match;
@@ -112,13 +116,19 @@ module game_logic(
         ((game_state == MENU) ||
          (game_state == RESULTS && !menu_selection));
 
-    // Prevent the Space press used to start a match from firing a bullet.
+    // Resuming preserves all current match state; unlike start_match,
+    // it does not trigger the gameplay reset.
+    wire resume_match;
+    assign resume_match = frame_tick && confirm_pressed &&
+        (game_state == PAUSED && !menu_selection);
+
+    // Prevent the Space press used to start or resume a match from firing a bullet.
     // Shooting is enabled again as soon as Player 1 releases Space.
     reg start_space_held;
     always @(posedge clk) begin
         if (!rst)
             start_space_held <= 1'b0;
-        else if (start_match)
+        else if (start_match || resume_match)
             start_space_held <= 1'b1;
         else if (!player_1_keys[0])
             start_space_held <= 1'b0;
@@ -130,10 +140,13 @@ module game_logic(
             game_state <= MENU;
             menu_selection <= 1'b0;
             previous_keys <= 5'b00000;
+            previous_pause_key <= 1'b0;
         end
         else begin
-            if (frame_tick)
+            if (frame_tick) begin
                 previous_keys <= player_1_keys;
+                previous_pause_key <= pause_key;
+            end
 
             case (game_state)
                 MENU: begin
@@ -146,9 +159,15 @@ module game_logic(
                         game_state <= RESULTS;
                         menu_selection <= 1'b0;
                     end
+                    else if (frame_tick && pause_pressed) begin
+                        game_state <= PAUSED;
+                        menu_selection <= 1'b0; // Highlight Resume
+                    end
                 end
 
-                RESULTS: begin
+                // Results and Pause use identical menu navigation.
+                // Only a Replay from RESULTS asserts start_match.
+                RESULTS, PAUSED: begin
                     if (frame_tick) begin
                         // Confirm the currently highlighted option.
                         if (confirm_pressed) begin
@@ -320,8 +339,9 @@ module game_logic(
             end
         end
         // Only update gameplay while a match is being played.
+        // Skip the pause-entry frame too, so all match data freezes immediately.
         // Non-blocking assignments use the pre-update state for this frame.
-        else if (frame_tick && game_state == PLAYING && !match_over) begin
+        else if (frame_tick && game_state == PLAYING && !match_over && !pause_pressed) begin
             match_timer <= match_timer - 12'd1;
 
             // Update cooldowns and handle shooting
