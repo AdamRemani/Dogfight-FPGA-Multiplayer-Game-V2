@@ -7,6 +7,7 @@ module keyboard(
     input PS2_DATA, 
     output reg [4:0] player_1_keys,
     output reg [4:0] player_2_keys,
+    output reg [4:0] player_3_keys,
     output reg pause_key
     );
     
@@ -90,6 +91,7 @@ always @(posedge clk) begin
     if (!rst) begin
         player_1_keys <= 5'b00000;
         player_2_keys <= 5'b00000;
+        player_3_keys <= 5'b00000;
         pause_key <= 1'b0;
         released <= 1'b0;
     end
@@ -117,6 +119,13 @@ always @(posedge clk) begin
                 8'h3B: player_2_keys[2] <= !released; // J
                 8'h4B: player_2_keys[3] <= !released; // L
                 8'h42: player_2_keys[4] <= !released; // K
+
+                // Player 3
+                8'h2D: player_3_keys[0] <= !released; // R
+                8'h2C: player_3_keys[1] <= !released; // T
+                8'h2B: player_3_keys[2] <= !released; // F
+                8'h33: player_3_keys[3] <= !released; // H
+                8'h34: player_3_keys[4] <= !released; // G
 
                 // Game controls
                 8'h4D: pause_key <= !released; // P

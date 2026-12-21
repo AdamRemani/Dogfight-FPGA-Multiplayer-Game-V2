@@ -13,19 +13,21 @@ module game_logic(
     // [3] rotate right, [4] backward.
     input [4:0] player_1_keys,
     input [4:0] player_2_keys,
+    input [4:0] player_3_keys,
     input pause_key,
 
     output [7:0] player_1_score,
     output [7:0] player_2_score,
+    output [7:0] player_3_score,
     output [5:0] remaining_seconds,
-    output [1:0] winner,        // 0 = undecided, 1 = P1, 2 = P2, 3 = draw
+    output [2:0] winner,        // 0 = undecided, 1/2/3 = player wins, 4 = draw
     output reg [1:0] game_state,
     output reg menu_selection,  // 0 = Replay/Resume, 1 = Back to Menu
     output reg [`BLOCK_NUM*`OBJECT_WIDTH-1:0] objects_bus
 );
 
     // Game parameters
-    localparam player_num = 2;
+    localparam player_num = 3;
     localparam integer screen_width = 1440;
     localparam integer screen_height = 900;
     localparam integer hud_height = 164; // 100-pixel Info bar + 64-pixel gameplay HUD
@@ -113,10 +115,13 @@ module game_logic(
 
     assign player_btn[0] = player_1_keys;
     assign player_btn[1] = player_2_keys;
+    assign player_btn[2] = player_3_keys;
     assign spawn_x[0] = 11'd100;
     assign spawn_y[0] = hud_height;
     assign spawn_x[1] = 11'd400;
     assign spawn_y[1] = 11'd280;
+    assign spawn_x[2] = 11'd1180;
+    assign spawn_y[2] = 11'd600;
 
     // Match timer and scores
     reg [11:0] match_timer;
@@ -126,10 +131,17 @@ module game_logic(
     assign remaining_seconds = match_timer / frame_rate;
     assign player_1_score = player_kills[0];
     assign player_2_score = player_kills[1];
-    // Only report a winner or draw once the match timer reaches zero.
-    assign winner = !match_over ? 2'd0 :
-        (player_kills[0] > player_kills[1]) ? 2'd1 :
-        (player_kills[1] > player_kills[0]) ? 2'd2 : 2'd3;
+    assign player_3_score = player_kills[2];
+
+    // Only report a winner once time expires. A winning score must exceed
+    // BOTH other scores. Any tie for the maximum produces a draw.
+    assign winner = !match_over ? 3'd0 :
+        ((player_kills[0] > player_kills[1]) &&
+         (player_kills[0] > player_kills[2])) ? 3'd1 :
+        ((player_kills[1] > player_kills[0]) &&
+         (player_kills[1] > player_kills[2])) ? 3'd2 :
+        ((player_kills[2] > player_kills[0]) &&
+         (player_kills[2] > player_kills[1])) ? 3'd3 : 3'd4;
 
     // Game lifecycle selected by the players.
     localparam MENU    = 2'd0;
@@ -231,13 +243,14 @@ module game_logic(
 
     // Game objects and temporary variables
     reg [`OBJECT_WIDTH-1:0] objects [0:`BLOCK_NUM-1];
-    integer i, j, g, k, p, slot;
+    integer i, j, g, k, p, q, slot;
     integer b, b_obj;
 
     // Temporary per-frame collision and scoring flags. Blocking assignments
     // let later bullet iterations see a target that was hit earlier this frame.
     reg [balloon_num-1:0] balloon_hit;
     reg [player_num-1:0] plane_hit;
+    reg bullet_hit_plane;
     reg bullet_hit_balloon;
     reg [7:0] score_delta [0:player_num-1];
     // Blocking-assigned temporary values are consumed immediately in the
@@ -469,7 +482,7 @@ module game_logic(
                         (player_angle[p][0] ? bullet_width : bullet_height)
                     )) begin
                         for (k = 0; k < bullets_per_player; k = k+1) begin
-                            // Player 1 owns slots 0-4; Player 2 owns slots 5-9.
+                            // P1 owns slots 0-4, P2 owns 5-9, P3 owns 10-14.
                             slot = p * bullets_per_player + k;
 
                             // Use the first available slot and copy the aircraft angle.
@@ -493,31 +506,33 @@ module game_logic(
             // A newly fired bullet becomes active after this clock edge.
             for (k = 0; k < bullet_num; k = k+1) begin
                 if (bullet_active[k]) begin
-                    // Collision with Player 1: deactivate the bullet, start the
-                    // respawn countdown and award Player 2 a point.
-                    if (player_alive[0] && collision(objects[k + player_num], objects[0])) begin
-                        player_alive[0] <= 1'b0;
-                        bullet_active[k] <= 1'b0;
-                        player_respawn_cooldown[0] <= respawn_delay;
-                        // Multiple bullets may vanish against the same aircraft,
-                        // but its destruction awards one point only.
-                        if (!plane_hit[0]) begin
-                            score_delta[1] = score_delta[1] + 8'd1;
-                            plane_hit[0] = 1'b1;
+                    bullet_hit_plane = 1'b0;
+
+                    // Check every aircraft, including the shooter. If several
+                    // aircraft overlap, the lowest aircraft index is checked first.
+                    for (p = 0; p < player_num; p = p+1) begin
+                        if (!bullet_hit_plane && player_alive[p] &&
+                            collision(objects[k + player_num], objects[p])) begin
+
+                            player_alive[p] <= 1'b0;
+                            bullet_active[k] <= 1'b0;
+                            player_respawn_cooldown[p] <= respawn_delay;
+                            bullet_hit_plane = 1'b1;
+
+                            // The first bullet to hit this aircraft owns the
+                            // destruction. Self-hits destroy the aircraft but
+                            // award no points to anyone.
+                            if (!plane_hit[p]) begin
+                                if ((k / bullets_per_player) != p) begin
+                                    score_delta[k / bullets_per_player] =
+                                        score_delta[k / bullets_per_player] + 8'd1;
+                                end
+                                plane_hit[p] = 1'b1;
+                            end
                         end
                     end
-                    // Collision with Player 2: award Player 1 a point instead.
-                    // The else-if gives Player 1 collision priority if both overlap.
-                    else if (player_alive[1] && collision(objects[k + player_num], objects[1])) begin
-                        player_alive[1] <= 1'b0;
-                        bullet_active[k] <= 1'b0;
-                        player_respawn_cooldown[1] <= respawn_delay;
-                        if (!plane_hit[1]) begin
-                            score_delta[0] = score_delta[0] + 8'd1;
-                            plane_hit[1] = 1'b1;
-                        end
-                    end
-                    else begin
+
+                    if (!bullet_hit_plane) begin
                         // Aircraft hits retain priority. If no plane was hit,
                         // test the same bullet against the active balloons.
                         bullet_hit_balloon = 1'b0;
@@ -604,32 +619,31 @@ module game_logic(
                 end
             end
 
-            // Aircraft collision (no points awarded for this collision itself).
-            // Both aircraft become inactive and begin their respawn countdowns.
-            if (player_alive[0] && player_alive[1]) begin
-                if (collision(objects[0], objects[1])) begin
-                    player_alive[0] <= 1'b0;
-                    player_alive[1] <= 1'b0;
-                    player_respawn_cooldown[0] <= respawn_delay;
-                    player_respawn_cooldown[1] <= respawn_delay;
+            // Check every distinct aircraft pair (P1/P2, P1/P3, P2/P3).
+            // Aircraft collisions destroy both participants and award no points.
+            // q > p avoids checking the same pair twice or testing self-collision.
+            for (p = 0; p < player_num; p = p+1) begin
+                for (q = 0; q < player_num; q = q+1) begin
+                    if (q > p && player_alive[p] && player_alive[q] &&
+                        collision(objects[p], objects[q])) begin
+
+                        player_alive[p] <= 1'b0;
+                        player_alive[q] <= 1'b0;
+                        player_respawn_cooldown[p] <= respawn_delay;
+                        player_respawn_cooldown[q] <= respawn_delay;
+                    end
                 end
             end
 
-            // Respawn Player 1 once dead and the cooldown has reached zero.
-            // Restore the initial coordinates and right-facing orientation.
-            if (!player_alive[0] && player_respawn_cooldown[0] == 8'd0) begin
-                player_alive[0] <= 1'b1;
-                player_x[0] <= spawn_x[0];
-                player_y[0] <= spawn_y[0];
-                player_angle[0] <= 2'd0;
-            end
-
-            // Respawn Player 2 under the same conditions, at its own spawn point.
-            if (!player_alive[1] && player_respawn_cooldown[1] == 8'd0) begin
-                player_alive[1] <= 1'b1;
-                player_x[1] <= spawn_x[1];
-                player_y[1] <= spawn_y[1];
-                player_angle[1] <= 2'd0;
+            // Respawn each dead player when its own cooldown reaches zero.
+            // Restore that player's original position and right-facing angle.
+            for (p = 0; p < player_num; p = p+1) begin
+                if (!player_alive[p] && player_respawn_cooldown[p] == 8'd0) begin
+                    player_alive[p] <= 1'b1;
+                    player_x[p] <= spawn_x[p];
+                    player_y[p] <= spawn_y[p];
+                    player_angle[p] <= 2'd0;
+                end
             end
 
             // Player movement and rotation

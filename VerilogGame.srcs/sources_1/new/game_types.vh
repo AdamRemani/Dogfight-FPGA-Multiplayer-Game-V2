@@ -2,7 +2,7 @@
 `define GAME_TYPES_VH
 
 // Game parameters
-`define BLOCK_NUM 17
+`define BLOCK_NUM 23
 `define OBJECT_WIDTH 63
 
 // Game object attributes

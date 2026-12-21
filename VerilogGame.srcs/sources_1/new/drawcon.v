@@ -7,8 +7,9 @@ module drawcon(
     input [`BLOCK_NUM*`OBJECT_WIDTH-1:0] objects_bus,
     input [7:0] player_1_score,
     input [7:0] player_2_score,
+    input [7:0] player_3_score,
     input [5:0] remaining_seconds,
-    input [1:0] winner,
+    input [2:0] winner,
     input [1:0] game_state,
     input menu_selection,
     output [3:0] draw_r, draw_g, draw_b
@@ -46,6 +47,7 @@ module drawcon(
         .curr_y(curr_y),
         .player_1_score(player_1_score),
         .player_2_score(player_2_score),
+        .player_3_score(player_3_score),
         .remaining_seconds(remaining_seconds),
         .winner(winner),
         .game_state(game_state),

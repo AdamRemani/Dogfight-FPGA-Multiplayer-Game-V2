@@ -31,8 +31,8 @@ module sprite_renderer(
     end
 
     // Plane ROM signals
-    reg [13:0] plane_address [0:1];
-    wire [11:0] plane_colour [0:1];
+    reg [13:0] plane_address [0:2];
+    wire [11:0] plane_colour [0:2];
 
     // Bullet ROM signals
     reg [11:0] bullet_address;
@@ -55,6 +55,13 @@ module sprite_renderer(
         .clka(clk),
         .addra(plane_address[1]),
         .douta(plane_colour[1])
+    );
+
+    // Player 3 sprite ROM (same generated IP, independent address and output).
+    plane_rom plane_rom_inst3 (
+        .clka(clk),
+        .addra(plane_address[2]),
+        .douta(plane_colour[2])
     );
 
     // Bullet sprite ROM
@@ -137,6 +144,7 @@ module sprite_renderer(
         // Initialise ROM addresses
         plane_address[0] = 14'd0;
         plane_address[1] = 14'd0;
+        plane_address[2] = 14'd0;
         bullet_address = 12'd0;
         blue_balloon_address = 11'd0;
         gold_balloon_address = 11'd0;
@@ -181,8 +189,8 @@ module sprite_renderer(
                     // Plane
                     4'd1: begin
 
-                        // Aircraft occupy object slots 0 and 1
-                        if (i < 2) begin
+                        // Aircraft occupy object slots 0, 1 and 2
+                        if (i < 3) begin
 
                             plane_address[i] = sprite_address(
                                 local_x,

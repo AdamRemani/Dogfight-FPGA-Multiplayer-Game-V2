@@ -6,8 +6,9 @@ module hud(
 
     input [7:0] player_1_score,
     input [7:0] player_2_score,
+    input [7:0] player_3_score,
     input [5:0] remaining_seconds,
-    input [1:0] winner,
+    input [2:0] winner,
     input [1:0] game_state,
     input menu_selection,
 
@@ -33,7 +34,7 @@ module hud(
     localparam selected_colour = 12'hFF0;
 
     wire text_pixel;
-    wire [23:0] player_1_digits, player_2_digits, timer_digits;
+    wire [23:0] player_1_digits, player_2_digits, player_3_digits, timer_digits;
 
     // Convert an unsigned 8-bit number into three ASCII digits.
     function [23:0] decimal_ascii;
@@ -47,9 +48,10 @@ module hud(
         end
     endfunction
 
-    // Reuse the same conversion for both scores and the timer.
+    // Reuse the same conversion for all three scores and the timer.
     assign player_1_digits = decimal_ascii(player_1_score);
     assign player_2_digits = decimal_ascii(player_2_score);
+    assign player_3_digits = decimal_ascii(player_3_score);
     assign timer_digits = decimal_ascii({2'b00, remaining_seconds});
 
     // All three text rows share a fixed-width message and one font ROM.
@@ -70,11 +72,13 @@ module hud(
         {7{8'h20}}
     };
 
-    // Keep the existing live score and timer message unchanged.
+    // Short player labels keep all three scores and the timer within 40 characters.
+    // 1 + 7 + 10 + 10 + 11 + 1 = 40 characters.
     assign score_message = {
-        "PLAYER 1: ", player_1_digits,
-        "   TIME: ", timer_digits[15:0],
-        "   PLAYER 2: ", player_2_digits
+        " P1: ", player_1_digits,
+        "   P2: ", player_2_digits,
+        "   P3: ", player_3_digits,
+        "   TIME: ", timer_digits[15:0], " "
     };
 
     // Choose one text row at a time, retaining the single font ROM.
@@ -124,9 +128,10 @@ module hud(
                             message = "              GAME PAUSED               ";
                         else begin
                             case (winner)
-                                2'd1: message = "             PLAYER 1 WINS              ";
-                                2'd2: message = "             PLAYER 2 WINS              ";
-                                2'd3: message = "                  DRAW                  ";
+                                3'd1: message = "             PLAYER 1 WINS              ";
+                                3'd2: message = "             PLAYER 2 WINS              ";
+                                3'd3: message = "             PLAYER 3 WINS              ";
+                                3'd4: message = "                  DRAW                  ";
                                 default: message = {text_length{8'h20}};
                             endcase
                         end
@@ -134,8 +139,9 @@ module hud(
                     end
                     else if (game_state == RESULTS &&
                              curr_y >= 11'd320 && curr_y < 11'd352) begin
-                        message = {{15{8'h20}}, player_1_digits, " - ",
-                                   player_2_digits, {16{8'h20}}};
+                        message = {{6{8'h20}}, "P1: ", player_1_digits,
+                                   "   P2: ", player_2_digits,
+                                   "   P3: ", player_3_digits, {7{8'h20}}};
                         text_y = 11'd320;
                     end
                     else if (curr_y >= 11'd430 && curr_y < 11'd462) begin
