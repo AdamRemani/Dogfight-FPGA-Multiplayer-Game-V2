@@ -34,6 +34,17 @@ module sprite_renderer(
     reg [13:0] plane_address [0:2];
     wire [11:0] plane_colour [0:2];
 
+    // Explosion ROM signals: 64x64 pixels, 12-bit RGB.
+    // Independent read addresses allow overlapping aircraft explosions.
+    reg [11:0] explosion_address [0:2];
+    wire [11:0] explosion_colour [0:2];
+    reg [11:0] explosion_pixel;
+
+    // All balloon pops share one additional ROM read port: their fixed lanes
+    // are far enough apart for even the largest pop to never overlap another.
+    reg [11:0] balloon_pop_address;
+    wire [11:0] balloon_pop_colour;
+
     // Bullet ROM signals
     reg [11:0] bullet_address;
     wire [11:0] bullet_colour;
@@ -62,6 +73,25 @@ module sprite_renderer(
         .clka(clk),
         .addra(plane_address[2]),
         .douta(plane_colour[2])
+    );
+
+    // Same generated explosion ROM IP, one read instance per aircraft.
+    genvar e;
+    generate
+        for (e = 0; e < 3; e = e+1) begin : explosion_roms
+            explosion_rom explosion_rom_inst (
+                .clka(clk),
+                .addra(explosion_address[e]),
+                .douta(explosion_colour[e])
+            );
+        end
+    endgenerate
+
+    // Reuse the same explosion IP for balloon pops; no additional COE needed.
+    explosion_rom balloon_pop_rom_inst (
+        .clka(clk),
+        .addra(balloon_pop_address),
+        .douta(balloon_pop_colour)
     );
 
     // Bullet sprite ROM
@@ -138,6 +168,27 @@ module sprite_renderer(
     endfunction
 
 
+    // Fade the three RGB channels independently for either explosion type.
+    function [11:0] explosion_fade;
+        input [11:0] colour;
+        input [1:0] stage;
+        begin
+            case (stage)
+                2'd2: explosion_fade = {
+                    1'b0, colour[11:9],
+                    1'b0, colour[7:5],
+                    1'b0, colour[3:1]
+                };
+                2'd3: explosion_fade = {
+                    2'b00, colour[11:10],
+                    2'b00, colour[7:6],
+                    2'b00, colour[3:2]
+                };
+                default: explosion_fade = colour;
+            endcase
+        end
+    endfunction
+
     // Sprite rendering
     always @* begin
 
@@ -145,6 +196,11 @@ module sprite_renderer(
         plane_address[0] = 14'd0;
         plane_address[1] = 14'd0;
         plane_address[2] = 14'd0;
+        explosion_address[0] = 12'd0;
+        explosion_address[1] = 12'd0;
+        explosion_address[2] = 12'd0;
+        explosion_pixel = 12'h000;
+        balloon_pop_address = 12'd0;
         bullet_address = 12'd0;
         blue_balloon_address = 11'd0;
         gold_balloon_address = 11'd0;
@@ -246,6 +302,50 @@ module sprite_renderer(
 
                         if (gold_balloon_colour != 12'h000) begin
                             sprite_colour = gold_balloon_colour;
+                            sprite_visible = 1'b1;
+                        end
+                    end
+
+                    // Aircraft explosion: the angle field encodes the stage.
+                    4'd5: begin
+                        if (i < 3) begin
+                            // A 64x64 image uses six address bits per axis.
+                            // At half size, sample every second source pixel
+                            // using shifts (append a zero bit to each axis).
+                            case (objects[i][`OBJ_ANGLE])
+                                2'd0, 2'd3: explosion_address[i] =
+                                    {local_y[4:0], 1'b0, local_x[4:0], 1'b0};
+                                default: explosion_address[i] =
+                                    {local_y[5:0], local_x[5:0]};
+                            endcase
+
+                            explosion_pixel = explosion_fade(
+                                explosion_colour[i], objects[i][`OBJ_ANGLE]
+                            );
+
+                            if (explosion_pixel != 12'h000) begin
+                                sprite_colour = explosion_pixel;
+                                sprite_visible = 1'b1;
+                            end
+                        end
+                    end
+
+                    // Balloon pop: the same 64x64 artwork at 16x16 or 32x32.
+                    4'd6: begin
+                        // Sample every fourth or second pixel using bit shifts.
+                        case (objects[i][`OBJ_ANGLE])
+                            2'd0, 2'd3: balloon_pop_address =
+                                {local_y[3:0], 2'b00, local_x[3:0], 2'b00};
+                            default: balloon_pop_address =
+                                {local_y[4:0], 1'b0, local_x[4:0], 1'b0};
+                        endcase
+
+                        explosion_pixel = explosion_fade(
+                            balloon_pop_colour, objects[i][`OBJ_ANGLE]
+                        );
+
+                        if (explosion_pixel != 12'h000) begin
+                            sprite_colour = explosion_pixel;
                             sprite_visible = 1'b1;
                         end
                     end

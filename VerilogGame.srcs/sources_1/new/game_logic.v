@@ -39,6 +39,8 @@ module game_logic(
     localparam player_width = 11'd100;
     localparam player_height = 11'd100;
     localparam respawn_delay = 8'd180;   // Frames before a player can respawn
+    localparam explosion_duration = 8'd24; // First 0.4 seconds of the respawn delay
+    localparam explosion_stage_frames = 8'd6; // Four animation stages
     localparam rotation_delay = 4'd11;   // Frames between permitted rotations
     localparam collision_padding = 40; // Inset aircraft hitbox on each side
 
@@ -87,6 +89,8 @@ module game_logic(
     wire [10:0] balloon_x [0:balloon_num-1];
     reg [10:0] balloon_y [0:balloon_num-1];
     reg balloon_active [0:balloon_num-1];
+    // Only balloons destroyed by bullets should produce an explosion.
+    reg balloon_popped [0:balloon_num-1];
     // Ten bits are required to store the gold balloon's 900-frame cooldown.
     reg [9:0] balloon_cooldown [0:balloon_num-1];
     wire [10:0] balloon_initial_y [0:balloon_num-1];
@@ -107,21 +111,29 @@ module game_logic(
     assign balloon_initial_y[gold_balloon_slot] = balloon_spawn_y;
 
     // Player inputs and spawn positions
-    // Use arrays so both players can be accessed by the same loop index.
+    // Use arrays so all three players can be accessed by the same loop index.
     // These fixed coordinates are used at reset and after a death.
     wire [4:0] player_btn [0:player_num-1];
     wire [10:0] spawn_x [0:player_num-1];
     wire [10:0] spawn_y [0:player_num-1];
+    wire [1:0] spawn_angle [0:player_num-1];
 
     assign player_btn[0] = player_1_keys;
     assign player_btn[1] = player_2_keys;
     assign player_btn[2] = player_3_keys;
-    assign spawn_x[0] = 11'd100;
-    assign spawn_y[0] = hud_height;
-    assign spawn_x[1] = 11'd400;
-    assign spawn_y[1] = 11'd280;
-    assign spawn_x[2] = 11'd1180;
-    assign spawn_y[2] = 11'd600;
+    // Aircraft centres form a roughly equilateral triangle (600 px apart).
+    // P1 and P2 face inwards horizontally; P3 faces up into the arena.
+    assign spawn_x[0] = 11'd370;
+    assign spawn_y[0] = 11'd220;
+    assign spawn_angle[0] = 2'd0; // Right
+
+    assign spawn_x[1] = 11'd970;
+    assign spawn_y[1] = 11'd220;
+    assign spawn_angle[1] = 2'd2; // Left
+
+    assign spawn_x[2] = 11'd670;
+    assign spawn_y[2] = 11'd740;
+    assign spawn_angle[2] = 2'd3; // Up
 
     // Match timer and scores
     reg [11:0] match_timer;
@@ -298,12 +310,98 @@ module game_logic(
         end
     end
 
+    // Repurpose a destroyed object's existing rendering slot as an explosion.
+    // Both effect types share the same 64x64 ROM artwork and four-stage timing.
+    // Aircraft: 32 -> 64 -> 64 -> 32 pixels. Balloons: 16 -> 32 -> 32 -> 16.
+    function [`OBJECT_WIDTH-1:0] explosion_object;
+        input [10:0] x, y;
+        input [9:0] cooldown, full_delay;
+        input is_balloon;
+        reg [1:0] stage;
+        reg [10:0] size, effect_x, effect_y;
+        begin
+            if (cooldown > full_delay - explosion_stage_frames)
+                stage = 2'd0;
+            else if (cooldown > full_delay - 2*explosion_stage_frames)
+                stage = 2'd1;
+            else if (cooldown > full_delay - 3*explosion_stage_frames)
+                stage = 2'd2;
+            else
+                stage = 2'd3;
+
+            if (is_balloon) begin
+                // Centre over the balloon body near local (14,20), not its string.
+                // The fixed balloon lanes are far enough from the screen edges
+                // that subtracting two pixels from X cannot underflow.
+                if (stage == 2'd1 || stage == 2'd2) begin
+                    size = 11'd32;
+                    effect_x = x - 11'd2;
+                    effect_y = y + 11'd4;
+                end
+                else begin
+                    size = 11'd16;
+                    effect_x = x + 11'd6;
+                    effect_y = y + 11'd12;
+                end
+            end
+            else begin
+                // Centre over the original 100x100 aircraft sprite.
+                if (stage == 2'd1 || stage == 2'd2) begin
+                    size = 11'd64;
+                    effect_x = x + 11'd18;
+                    effect_y = y + 11'd18;
+                end
+                else begin
+                    size = 11'd32;
+                    effect_x = x + 11'd34;
+                    effect_y = y + 11'd34;
+                end
+            end
+
+            explosion_object = {
+                stage, effect_x, effect_y,
+                size, size, 12'h000,
+                (is_balloon ? 4'd6 : 4'd5), 1'b1
+            };
+        end
+    endfunction
+
     // Pack objects into the output bus. Each object occupies OBJECT_WIDTH bits.
     // The indexed part-select (+:) selects a fixed-width slice starting at
     // g * OBJECT_WIDTH, which drawcon can unpack using the same format.
     always @* begin
         for (g = 0; g < `BLOCK_NUM; g = g+1) begin
             objects_bus[g*`OBJECT_WIDTH +: `OBJECT_WIDTH] = objects[g];
+        end
+
+        // Substitute a visual effect for a dead aircraft for 24 gameplay ticks.
+        // Only the rendering bus changes: the internal collision objects remain
+        // unchanged and player_alive still controls shooting, movement and hits.
+        for (g = 0; g < player_num; g = g+1) begin
+            if (!player_alive[g] &&
+                player_respawn_cooldown[g] > respawn_delay - explosion_duration) begin
+                objects_bus[g*`OBJECT_WIDTH +: `OBJECT_WIDTH] = explosion_object(
+                    player_x[g], player_y[g],
+                    {2'b00, player_respawn_cooldown[g]},
+                    {2'b00, respawn_delay}, 1'b0
+                );
+            end
+        end
+
+        // Balloon pops reuse the beginning of each balloon's respawn cooldown.
+        // Keep the balloon collision object inactive; only the render bus changes.
+        for (g = 0; g < balloon_num; g = g+1) begin
+            if (!balloon_active[g] && balloon_popped[g] &&
+                balloon_cooldown[g] >
+                    (g == gold_balloon_slot ? gold_respawn_delay :
+                                             blue_respawn_delay) - explosion_duration) begin
+                objects_bus[(player_num + bullet_num + g)*`OBJECT_WIDTH +: `OBJECT_WIDTH] =
+                    explosion_object(
+                        balloon_x[g], balloon_y[g], balloon_cooldown[g],
+                        (g == gold_balloon_slot ? gold_respawn_delay : blue_respawn_delay),
+                        1'b1
+                    );
+            end
         end
     end
 
@@ -390,7 +488,7 @@ module game_logic(
             for (p = 0; p < player_num; p = p+1) begin
                 player_x[p] <= spawn_x[p];
                 player_y[p] <= spawn_y[p];
-                player_angle[p] <= 2'd0;
+                player_angle[p] <= spawn_angle[p];
                 player_alive[p] <= 1'b1;
                 player_kills[p] <= 8'd0;
                 rotation_cooldown[p] <= 4'd0;
@@ -411,6 +509,7 @@ module game_logic(
             for (b = 0; b < balloon_num; b = b+1) begin
                 balloon_y[b] <= balloon_initial_y[b];
                 balloon_active[b] <= (b != gold_balloon_slot);
+                balloon_popped[b] <= 1'b0;
                 balloon_cooldown[b] <= (b == gold_balloon_slot) ?
                                        gold_respawn_delay : 10'd0;
             end
@@ -590,6 +689,7 @@ module game_logic(
             for (b = 0; b < balloon_num; b = b+1) begin
                 if (balloon_hit[b]) begin
                     balloon_active[b] <= 1'b0;
+                    balloon_popped[b] <= 1'b1;
                     balloon_cooldown[b] <= (b == gold_balloon_slot) ?
                                            gold_respawn_delay : blue_respawn_delay;
                 end
@@ -604,6 +704,7 @@ module game_logic(
                     end
                     else begin
                         balloon_active[b] <= 1'b0;
+                        balloon_popped[b] <= 1'b0; // Escaping does not explode.
                         balloon_cooldown[b] <= (b == gold_balloon_slot) ?
                                                gold_respawn_delay : blue_respawn_delay;
                     end
@@ -615,6 +716,7 @@ module game_logic(
                 else begin
                     balloon_y[b] <= balloon_spawn_y;
                     balloon_active[b] <= 1'b1;
+                    balloon_popped[b] <= 1'b0;
                     balloon_cooldown[b] <= 10'd0;
                 end
             end
@@ -636,13 +738,13 @@ module game_logic(
             end
 
             // Respawn each dead player when its own cooldown reaches zero.
-            // Restore that player's original position and right-facing angle.
+            // Restore that player's starting position and facing direction.
             for (p = 0; p < player_num; p = p+1) begin
                 if (!player_alive[p] && player_respawn_cooldown[p] == 8'd0) begin
                     player_alive[p] <= 1'b1;
                     player_x[p] <= spawn_x[p];
                     player_y[p] <= spawn_y[p];
-                    player_angle[p] <= 2'd0;
+                    player_angle[p] <= spawn_angle[p];
                 end
             end
 
